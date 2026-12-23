@@ -45,6 +45,7 @@ import statistics
 import sys
 import unicodedata
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
@@ -293,6 +294,9 @@ def price_section(prices: list[tuple[str, str]]) -> str:
     if len(prices) < 2:
         return ""
     months = [m for m, _ in prices]
+    # Excel 会吃掉尾随的 0，统一补齐到本基金用到的最多小数位
+    dp = max(len(p.partition(".")[2]) for _, p in prices)
+    prices = [(m, f"{Decimal(p):.{max(dp, 2)}f}") for m, p in prices]
     values = [float(p) for _, p in prices]
     ticks = nice_ticks(min(values), max(values))
     y0, y1 = ticks[0], ticks[-1]
@@ -347,7 +351,7 @@ def price_section(prices: list[tuple[str, str]]) -> str:
 <span class="nc-cross" hidden></span><span class="nc-tip" role="status" hidden></span>
 </div>
 </div>
-<p class="note">单位：港元。纵轴不从零开始。每点为该月月底价格，并非每日价格；过往表现不代表将来表现。资料来源：<a href="{PRICE_SOURCE_URL}" rel="noopener">积金局「每月基金价格」</a>（由受托人提供）。</p>
+<p class="note">单位：港元。纵轴不从零开始。每点为该月月底的单位价格（一般为每单位净资产值，少数基金为买入／卖出价），并非每日价格；过往表现不代表将来表现。资料来源：<a href="{PRICE_SOURCE_URL}" rel="noopener">积金局「每月基金价格」</a>（由受托人提供）。</p>
 <details class="nc-data">
 <summary>查看每月净值数据</summary>
 <table class="kv">

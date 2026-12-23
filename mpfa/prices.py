@@ -4,7 +4,9 @@
 積金局每月月中刊載過去 12 個月的月底價。該頁面拒絕程式存取，因此由人手
 在瀏覽器下載後交給 scripts/import_unit_prices.py；本模組不碰網路。
 
-支援三種排法（依表頭判斷，不寫死欄位位置）：
+支援的排法（依表頭判斷，不寫死欄位位置）：
+  * 積金局的每月檔（.xls）：一個檔案一個月，每隻基金佔兩列，上列英文名稱
+    連同價格，下列中文名稱；日期寫在標題
   * 寬表：每隻基金一列，每個月份一欄
   * 長表：每列一個（基金, 日期, 價格）
   * 單月表：只有一欄價格，日期寫在表格上方的標題
@@ -33,6 +35,7 @@ EARLIEST_MONTH_END_DAY = 20
 # 單月變動超過此幅度多半是對錯列或單位拆細，列出供人工核對
 JUMP_LIMIT = 0.35
 
+_CJK = re.compile("[\u4e00-\u9fff]")
 _EN_MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
 
 
@@ -43,8 +46,10 @@ class PriceTableError(RuntimeError):
 # ------------------------------------------------------------ 單格
 
 def name_key(text) -> str:
-    """名稱比對用的鍵：忽略空白、標點與全形半形差異，其餘必須完全相同。"""
+    """名稱比對用的鍵：忽略空白、標點、全形半形與「滙／匯」「恆／恒」異體字差異，其餘必須完全相同。"""
     s = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    # 積金局兩份資料用字不一：平台寫「滙豐」「恒指」，每月價格表寫「匯豐」「恆指」
+    s = s.replace("滙", "匯").replace("恆", "恒")
     return "".join(ch for ch in s if ch.isalnum() or ch in "%+&")
 
 
@@ -162,8 +167,60 @@ def records_from_grid(rows: list[list], schemes: set[str] = frozenset()) -> list
             title = _title_month(rows[:i])
             if not title:
                 raise PriceTableError("價格表沒有日期欄，標題也找不到月份")
-            return _long(rows[i + 1:], names, title, schemes)
+            body = _fold_bilingual(_skip_header_tail(rows[i + 1:], names["unit_price"]), names)
+            return _long(body, names, title, schemes)
     return []
+
+
+def _cell(row: list, j: int | None) -> str:
+    return str(row[j]).strip() if j is not None and j < len(row) and row[j] is not None else ""
+
+
+def _is_price(text: str) -> bool:
+    try:
+        return bool(text) and parse_price(text) is not None
+    except PriceTableError:
+        return False
+
+
+def _skip_header_tail(rows: list[list], price_col: int) -> list[list]:
+    """去掉表頭的其餘列（中文標題、「as at 30.11.2026」等），到第一個價格為止。"""
+    first = next((i for i, r in enumerate(rows) if _is_price(_cell(r, price_col))), 0)
+    cut = 0
+    for i, row in enumerate(rows[:first]):
+        text = _cell(row, price_col)
+        if text and not is_na(text) and len({str(c).strip() for c in row if str(c or "").strip()}) > 1:
+            cut = i + 1
+    return rows[cut:]
+
+
+def _fold_bilingual(rows: list[list], names: dict[str, int]) -> list[list]:
+    """英文列（有價格）+ 中文列（無價格）合成一列，名稱取中文。不是這種排法則原樣返回。"""
+    f_col, s_col, p_col = names["fund_name"], names.get("scheme_name"), names["unit_price"]
+
+    def is_pair(i: int) -> bool:
+        return (i + 1 < len(rows) and bool(_cell(rows[i], p_col)) and not _cell(rows[i + 1], p_col)
+                and bool(_cell(rows[i], f_col)) and not _CJK.search(_cell(rows[i], f_col))
+                and bool(_CJK.search(_cell(rows[i + 1], f_col))))
+
+    priced = [i for i, r in enumerate(rows) if _is_price(_cell(r, p_col))]
+    pairs = [i for i in priced if is_pair(i)]
+    if not pairs:
+        return rows
+    if len(pairs) != len(priced):
+        bad = next(i for i in priced if i not in set(pairs))
+        raise PriceTableError(f"中英雙列排法中有不成對的列：{_cell(rows[bad], f_col)!r}")
+    out = []
+    for i, row in enumerate(rows):
+        if is_pair(i):
+            merged = list(row)
+            merged[f_col] = rows[i + 1][f_col]
+            if s_col is not None:
+                if _cell(row, s_col) and not _cell(rows[i + 1], s_col):
+                    raise PriceTableError(f"計劃缺少中文名稱：{_cell(row, s_col)!r}")
+                merged[s_col] = rows[i + 1][s_col]
+            out.append(merged)
+    return out
 
 
 def _title_month(rows: list[list]) -> str | None:
@@ -183,14 +240,11 @@ def _named_rows(rows, names, schemes, value_cols):
     scheme = None
     s_col, f_col = names.get("scheme_name"), names["fund_name"]
 
-    def at(row, j):
-        return str(row[j]).strip() if j is not None and j < len(row) and row[j] is not None else ""
-
     for row in rows:
-        fund = at(row, f_col)
-        if at(row, s_col):
-            scheme = at(row, s_col)
-        has_value = any(at(row, j) for j in value_cols)
+        fund = _cell(row, f_col)
+        if _cell(row, s_col):
+            scheme = _cell(row, s_col)
+        has_value = any(_cell(row, j) for j in value_cols)
         texts = {str(c).strip() for c in row if str(c or "").strip()}
         if len(texts) <= 1:  # 計劃名稱自成一列，或橫跨整表的註腳
             if texts and name_key(next(iter(texts))) in schemes:

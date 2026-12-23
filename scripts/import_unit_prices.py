@@ -3,7 +3,7 @@
 """把積金局「每月基金價格」表併入 data/unit_price_history.csv。
 
   1. 瀏覽器開啟 https://www.mpfa.org.hk/info-centre/fund-information/monthly-fund-price
-     按「接受」，下載價格表（XLSX / CSV），或用「另存網頁」存成 HTML
+     按「接受」，下載當月的 .xls（一個檔案只有一個月，可一次匯入多個）
   2. python scripts/import_unit_prices.py 下載的檔案 [更多檔案 ...]
   3. python scripts/build_pages.py
 

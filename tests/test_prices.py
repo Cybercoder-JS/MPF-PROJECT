@@ -107,6 +107,22 @@ single = """<table><tr><td colspan=2>截至 2026 年 11 月 30 日</td></tr><tr>
 <tr><td colspan=2>乙強積金計劃</td></tr><tr><td>保守基金</td><td>2.0100</td></tr></table>"""
 hs, _ = as_history(P.parse_price_file(single.encode(), "x.html", SCHEMES))
 check("單月表（計劃自成一列、日期在標題）", hs == {A2: {"2026-11": "1.2000"}, C: {"2026-11": "2.0100"}}, str(hs))
+# 積金局每月檔的真實排法：英文列帶價格，中文列在下一列
+official = [["Monthly Unit Prices (November 2026)", "", "", "", ""], ["每月單位價格 (2026 年 11 月份)", "", "", "", ""],
+            ["Name of Approved Trustee", "Name of Registered Scheme", "Name of Constituent Fund", "Unit Price", "Notes"],
+            ["核准受託人名稱", "註冊計劃名稱", "成分基金名稱", "as at 30.11.2026", "備註"],
+            ["", "", "", "於2026年11月30日的單位價格", ""], ["", "", "", " (HK$)", ""],
+            ["A Trustee", "A Scheme", "Global Equity Fund - Class A", 481.63, "3a"],
+            ["甲信託", "甲強積金計劃", "環球股票基金 - 單位類別A", "", "4b"],
+            ["", "", "Guaranteed Fund", "--", 1.0], ["", "", "保守基金", "", ""],
+            ["", "B Scheme", "Conservative Fund", 1.2239, "3a"], ["", "乙強積金計劃", "保守基金", "", "4b"],
+            ["備註:", "", "", "", ""], ["這是非單位化的保證基金。", "", "", "", ""]]
+ho, ro = as_history(P.records_from_grid(official, SCHEMES))
+check("積金局每月檔（中英雙列、一檔一月）",
+      ho == {A: {"2026-11": "481.63"}, C: {"2026-11": "1.2239"}} and ro.unmatched == [], str(ho))
+broken = [r for r in official if r[2] != "環球股票基金 - 單位類別A"]
+check("中英不成對 -> 失敗", raises(lambda: P.records_from_grid(broken, SCHEMES)))
+check("異體字視為相同", P.name_key("滙豐恒指") == P.name_key("匯豐 恆指"))
 check("不是價格表 -> 失敗", raises(lambda: P.parse_price_file(b"<table><tr><td>x</td></tr></table>", "x.html")))
 check("長表出現非月底日期 -> 失敗",
       raises(lambda: P.parse_price_file(long_csv.replace("30/11", "10/11").encode(), "x.csv", SCHEMES)))
@@ -143,6 +159,7 @@ with tempfile.TemporaryDirectory() as d:
     check("多數名稱對不上 -> 不寫入", run(src) == 1 and out.read_bytes() == before)
 
 print("== 4. 走勢圖 ==")
+check("補齊被 Excel 去掉的尾零", "10.5000 港元" in B.price_section([("2026-10", "10.1234"), ("2026-11", "10.5")]))
 check("沒有價格不出圖", B.price_section([]) == "" and B.price_section([("2026-11", "1")]) == "")
 svg = B.price_section([("2026-07", "10"), ("2026-08", "10.5"), ("2026-10", "11"), ("2026-11", "10.8")])
 d_attr = svg.split('class="nc-line" d="')[1].split('"')[0]
