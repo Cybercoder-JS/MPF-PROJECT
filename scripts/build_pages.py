@@ -12,6 +12,9 @@
 * 站点地图（覆盖全站）       docs/sitemap.xml
 * 共享样式与脚本             docs/funds/assets/{style.css,app.js}
 
+data/unit_price_history.csv 存在时，基金页会多一张月底净值走势图
+（由 scripts/import_unit_prices.py 汇入）；没有价格的基金不显示该区块。
+
 说明
 ----
 * 页面文案一律用简体中文；基金／计划／受托人／类别等**数据原文保持不变**
@@ -35,6 +38,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import re
 import shutil
 import statistics
@@ -45,6 +49,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from mpfa.prices import load_history, month_index  # noqa: E402
+
+PRICES_CSV = ROOT / "data" / "unit_price_history.csv"
 DATA_JSON = ROOT / "data" / "funds_latest.json"
 META_JSON = ROOT / "data" / "metadata.json"
 SITE_DIR = ROOT / "docs"          # GitHub Pages 的发布根目录
@@ -209,6 +218,10 @@ def to_yi(value_in_million):
 def load() -> tuple[list[dict], dict]:
     funds = json.loads(DATA_JSON.read_text(encoding="utf-8"))
     meta = json.loads(META_JSON.read_text(encoding="utf-8"))
+    history = load_history(PRICES_CSV)
+    for f in funds:
+        prices = history.get((f["scheme_name"], f["fund_name"]), {})
+        f["_prices"] = sorted(prices.items())
     return funds, meta
 
 
@@ -243,6 +256,110 @@ def build_index(funds: list[dict]) -> dict:
         for r in rows:
             r["_category_size"] = len(rows)
     return groups
+
+
+# ---------------------------------------------------------------- 净值走势图
+
+PRICE_SOURCE_URL = "https://www.mpfa.org.hk/sc/info-centre/fund-information/monthly-fund-price"
+# 纵轴至少涵盖价格的 4%，免得保守基金的微小变动被放大成剧烈起伏
+MIN_AXIS_SPAN = 0.04
+
+
+def nice_ticks(lo: float, hi: float) -> list[float]:
+    """涵盖 [lo, hi] 的 4–6 个整齐刻度。"""
+    mid = (lo + hi) / 2
+    half = max((hi - lo) / 2, mid * MIN_AXIS_SPAN / 2)
+    lo, hi = max(mid - half, 0), mid + half
+    raw = (hi - lo) / 4
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw * 0.999)
+    first, last = math.floor(lo / step + 1e-9), math.ceil(hi / step - 1e-9)
+    return [i * step for i in range(first, last + 1)]
+
+
+def tick_dp(step: float) -> int:
+    for dp in range(5):
+        if abs(round(step, dp) - step) < step * 1e-6:
+            return dp
+    return 5
+
+
+def price_section(prices: list[tuple[str, str]]) -> str:
+    """月底净值走势图（内联 SVG + 数据表）；少于两个月的数据不成走势，不显示。
+
+    坐标一律用百分比：线条由 SVG 拉伸，文字与圆点是普通 HTML，
+    因此手机上字号不会跟着图一起缩小。
+    """
+    if len(prices) < 2:
+        return ""
+    months = [m for m, _ in prices]
+    values = [float(p) for _, p in prices]
+    ticks = nice_ticks(min(values), max(values))
+    y0, y1 = ticks[0], ticks[-1]
+    x0, x1 = month_index(months[0]), month_index(months[-1])
+    xs = [(month_index(m) - x0) / (x1 - x0) * 100 for m in months]
+    ys = [(y1 - v) / (y1 - y0) * 100 for v in values]
+
+    path = ""
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        joined = i and month_index(months[i]) - month_index(months[i - 1]) == 1
+        path += f"{'L' if joined else 'M'}{x:.2f} {y:.2f}"  # 缺月处断开，不补线
+
+    dp = tick_dp(ticks[1] - ticks[0])
+    y_html = "".join(
+        f'<span class="nc-y" style="top:{(y1 - t) / (y1 - y0) * 100:.2f}%">{t:,.{dp}f}</span>'
+        for t in ticks
+    )
+    grid = "".join(
+        f'<line x1="0" x2="100" y1="{(y1 - t) / (y1 - y0) * 100:.2f}" y2="{(y1 - t) / (y1 - y0) * 100:.2f}"/>'
+        for t in ticks
+    )
+    step = max(1, math.ceil((x1 - x0) / 3))  # 最多 4 个标签，手机上不相撞
+    x_html = ""
+    for k in range(x1, x0 - 1, -step):  # 由最新月份往回数，最新一月必有标签
+        pos = (k - x0) / (x1 - x0) * 100
+        edge = " nc-first" if pos < 6 else (" nc-last" if pos > 94 else "")
+        x_html += f'<span class="nc-x{edge}" style="left:{pos:.2f}%">{k // 12}-{k % 12 + 1:02d}</span>'
+
+    rows = []
+    for i in range(len(prices) - 1, -1, -1):
+        change = None
+        if i and month_index(months[i]) - month_index(months[i - 1]) == 1:
+            change = (values[i] / values[i - 1] - 1) * 100
+        rows.append(
+            f'<tr><th scope="row">{months[i]}</th><td class="num">{prices[i][1]}</td>'
+            f'<td class="num">{"—" if change is None else fmt_signed_pct(change)}</td></tr>'
+        )
+    points = ";".join(f"{m},{p},{x:.2f},{y:.2f}" for (m, p), x, y in zip(prices, xs, ys))
+    total = (values[-1] / values[0] - 1) * 100
+    label = (
+        f"月底单位净值走势图：{months[0]} 为 {prices[0][1]} 港元，"
+        f"{months[-1]} 为 {prices[-1][1]} 港元。可用左右方向键逐月查看。"
+    )
+    return f"""<section id="nav-history">
+<h2>净值走势</h2>
+<p>最新月底单位净值（{months[-1]}）：<strong>{prices[-1][1]} 港元</strong>。{months[0]} 至 {months[-1]} 变动 {fmt_signed_pct(total)}。</p>
+<div class="nav-chart" data-points="{points}" tabindex="0" role="group" aria-label="{e(label)}">
+<div class="nc-plot">
+<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><g class="nc-grid">{grid}</g><path class="nc-line" d="{path}"/></svg>
+{y_html}{x_html}
+<span class="nc-dot" style="left:{xs[-1]:.2f}%;top:{ys[-1]:.2f}%"></span>
+<span class="nc-cross" hidden></span><span class="nc-tip" role="status" hidden></span>
+</div>
+</div>
+<p class="note">单位：港元。纵轴不从零开始。每点为该月月底价格，并非每日价格；过往表现不代表将来表现。资料来源：<a href="{PRICE_SOURCE_URL}" rel="noopener">积金局「每月基金价格」</a>（由受托人提供）。</p>
+<details class="nc-data">
+<summary>查看每月净值数据</summary>
+<table class="kv">
+<thead><tr><th scope="col">月份</th><th scope="col" class="num">月底单位净值（港元）</th><th scope="col" class="num">较上月</th></tr></thead>
+<tbody>
+{chr(10).join(rows)}
+</tbody>
+</table>
+</details>
+</section>
+
+"""
 
 
 # ---------------------------------------------------------------- 页面骨架
@@ -659,7 +776,7 @@ class Builder:
 <div class="card"><span class="k">{e(LABELS["launch_date"])}</span><span class="v"><time datetime="{e(f["launch_date"])}">{e(f["launch_date"])}</time></span></div>
 </section>
 
-<section id="basic">
+{price_section(f.get("_prices", []))}<section id="basic">
 <h2>基本资料</h2>
 <table class="kv">
 <tbody>
@@ -1127,6 +1244,27 @@ th .note,td .note{display:block}
 .card .v{display:block;font-size:1.22rem;font-weight:650;font-variant-numeric:tabular-nums}
 .card .v small{font-size:.72rem;font-weight:400;color:var(--muted)}
 
+/* 净值走势图：坐标用百分比，文字是 HTML，不随图缩放 */
+.nav-chart{margin:16px 0 8px;padding:14px 14px 34px 58px;border:1px solid var(--line);border-radius:var(--radius);touch-action:pan-y}
+.nav-chart:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nc-plot{position:relative;height:clamp(200px,34vw,300px);cursor:crosshair}
+.nc-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.nc-grid line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.nc-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.nc-y,.nc-x{position:absolute;font-size:.75rem;line-height:1;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.nc-y{right:100%;margin-right:8px;transform:translateY(-50%)}
+.nc-x{top:100%;margin-top:12px;transform:translateX(-50%)}
+.nc-x.nc-first{transform:none}
+.nc-x.nc-last{transform:translateX(-100%)}
+.nc-dot{position:absolute;z-index:1;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bg);pointer-events:none}
+.nc-cross{position:absolute;top:0;bottom:0;width:1px;background:var(--line-strong);pointer-events:none}
+.nc-tip{position:absolute;z-index:2;top:0;padding:6px 10px;background:var(--bg);border:1px solid var(--line-strong);border-radius:8px;
+  font-size:.82rem;line-height:1.45;white-space:pre;font-variant-numeric:tabular-nums;pointer-events:none}
+.nc-data{margin:.6em 0}
+.nc-data summary{cursor:pointer;color:var(--accent);font-size:.9rem;padding:4px 0}
+.nc-data table{margin-top:8px;max-width:520px}
+.nav-chart [hidden]{display:none}
+
 /* 表格 */
 .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius)}
 table{border-collapse:collapse;width:100%;font-size:.9rem}
@@ -1301,7 +1439,65 @@ APP_JS = """/* 强积金成分基金资料库 — 表格排序与筛选（原生
     apply();
   }
 
+  function initNavChart(chart) {
+    var plot = chart.querySelector('.nc-plot');
+    var dot = chart.querySelector('.nc-dot');
+    var cross = chart.querySelector('.nc-cross');
+    var tip = chart.querySelector('.nc-tip');
+    var pts = chart.getAttribute('data-points').split(';').map(function (s) {
+      var p = s.split(',');
+      return { month: p[0], price: p[1], x: parseFloat(p[2]), y: parseFloat(p[3]) };
+    });
+    var last = pts.length - 1;
+    var active = last;
+
+    function place(i) {
+      active = i;
+      dot.style.left = pts[i].x + '%';
+      dot.style.top = pts[i].y + '%';
+    }
+    function show(i) {
+      place(i);
+      cross.hidden = tip.hidden = false;
+      cross.style.left = pts[i].x + '%';
+      tip.textContent = pts[i].month + ' 月底\\n' + pts[i].price + ' 港元';
+      /* 提示框放在有空位的一侧，并且避开线上的点 */
+      var left = pts[i].x / 100 * plot.clientWidth;
+      var room = left + 12 + tip.offsetWidth <= plot.clientWidth;
+      tip.style.left = (room ? left + 12 : left - 12 - tip.offsetWidth) + 'px';
+      tip.style.top = pts[i].y < 45 ? 'auto' : '0';
+      tip.style.bottom = pts[i].y < 45 ? '8px' : 'auto';
+    }
+    function hide() {
+      cross.hidden = tip.hidden = true;
+      place(last);
+    }
+    function onPointer(ev) {
+      var box = plot.getBoundingClientRect();
+      var x = (ev.clientX - box.left) / box.width * 100;
+      var best = 0;
+      pts.forEach(function (p, i) {
+        if (Math.abs(p.x - x) < Math.abs(pts[best].x - x)) best = i;
+      });
+      show(best);
+    }
+    chart.addEventListener('pointermove', onPointer);
+    chart.addEventListener('pointerdown', onPointer);
+    chart.addEventListener('pointerleave', function (ev) {
+      if (ev.pointerType === 'mouse') hide();   /* 触屏松手后保留读数 */
+    });
+    chart.addEventListener('blur', hide);
+    chart.addEventListener('keydown', function (ev) {
+      var next = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: last }[ev.key];
+      if (ev.key === 'Escape') { hide(); return; }
+      if (next === undefined) return;
+      ev.preventDefault();
+      show(Math.max(0, Math.min(last, next)));
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-chart'), initNavChart);
     var tables = document.querySelectorAll('table[data-sortable]');
     Array.prototype.forEach.call(tables, initSortable);
     var form = document.getElementById('filters');
