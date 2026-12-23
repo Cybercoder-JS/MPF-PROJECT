@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """月底單位價格：解析積金局「每月基金價格」表，併入歷史檔。
 
-積金局每月月中刊載過去 12 個月的月底價。該頁面拒絕程式存取，因此由人手
-在瀏覽器下載後交給 scripts/import_unit_prices.py；本模組不碰網路。
+積金局每月刊載過去 12 個月的月底價。下載由 scripts/fetch_unit_prices.py 負責，
+本模組不碰網路。
 
 支援的排法（依表頭判斷，不寫死欄位位置）：
   * 積金局的每月檔（.xls）：一個檔案一個月，每隻基金佔兩列，上列英文名稱
@@ -28,6 +28,13 @@ from bs4 import BeautifulSoup
 
 from .normalize import is_na, parse_date, resolve_header
 from .parse import _sniff_text, tables_from_bytes
+
+# 計劃改名：舊月份的價格檔仍用舊名，基金名稱不變。日後再有改名，在此補上即可。
+SCHEME_RENAMES = {
+    "信安強積金計劃800系列": "BCT強積金計劃800系列",
+    "信安強積金 – 明智之選": "BCT強積金—明智之選",
+    "信安強積金 – 易富之選": "BCT強積金—易富之選",
+}
 
 HISTORY_COLUMNS = ["scheme_name", "fund_name", "month", "unit_price"]
 # 月底價的日期可能是當月最後一個營業日，長假期時會早幾天
@@ -332,10 +339,12 @@ def merge(history: History, records: list[dict], funds: list[dict]) -> ImportRep
     rep = ImportReport()
     index = {(name_key(f["scheme_name"]), name_key(f["fund_name"])): (f["scheme_name"], f["fund_name"])
              for f in funds}
+    renamed = {name_key(old): name_key(new) for old, new in SCHEME_RENAMES.items()}
     incoming: History = {}
     unmatched: dict[str, None] = {}
     for r in records:
-        fund = index.get((name_key(r["scheme_name"]), name_key(r["fund_name"])))
+        scheme = name_key(r["scheme_name"])
+        fund = index.get((renamed.get(scheme, scheme), name_key(r["fund_name"])))
         if fund is None:
             unmatched[f"{r['scheme_name']} / {r['fund_name']}"] = None
             continue

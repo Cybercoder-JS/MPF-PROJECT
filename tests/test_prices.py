@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import openpyxl                                   # noqa: E402
 
 import build_pages as B                           # noqa: E402
+import fetch_unit_prices as F                      # noqa: E402
 import import_unit_prices as I                    # noqa: E402
 from mpfa import prices as P                      # noqa: E402
 
@@ -158,7 +159,68 @@ with tempfile.TemporaryDirectory() as d:
     src.write_text(wide_html.replace("保守基金", "別的基金"), encoding="utf-8")
     check("多數名稱對不上 -> 不寫入", run(src) == 1 and out.read_bytes() == before)
 
-print("== 4. 走勢圖 ==")
+renamed_fund = {"scheme_name": "BCT強積金—明智之選", "fund_name": "信安均衡基金"}
+h = {}
+P.merge(h, [rec("信安強積金 - 明智之選", "信安均衡基金", "2026-06", "27.69"),
+            rec("BCT強積金 - 明智之選", "信安均衡基金", "2026-11", "28")], [renamed_fund])
+check("計劃改名前後的價格接成一條", h == {("BCT強積金—明智之選", "信安均衡基金"): {"2026-06": "27.69", "2026-11": "28"}})
+
+print("== 4. 自動下載 ==")
+index_html = """<table><tr><td><a href="/f/nov_26.xls">2026年11月30日</a> <a href="/f/oct_26.xls"><img></a></td></tr>
+<tr><td><a href="/f/oct_26.xls">2026年10月31日</a></td></tr><tr><td><a href="/x.pdf">2026年9月30日</a></td></tr></table>"""
+links = F.month_links(index_html)
+check("只取日期文字的連結，不理小圖示",
+      links == {"2026-11": F.BASE + "/f/nov_26.xls", "2026-10": F.BASE + "/f/oct_26.xls"}, str(links))
+check("錯誤頁 -> 失敗", raises(lambda: F.month_links("<html><title>Error</title></html>")))
+
+
+def workbook(date: str) -> bytes:
+    book = openpyxl.Workbook()
+    for row in [[f"截至{date}"], ["計劃", "成分基金", "單位價格"], ["甲強積金計劃", "環球股票基金－單位類別A", 11],
+                ["甲強積金計劃", "保守基金", 1.2], ["乙強積金計劃", "保守基金", 2.01]]:
+        book.active.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+class FakeSession:
+    """離線替身：回傳預設內容，並記錄請求過的網址。"""
+
+    def __init__(self, files):
+        self.files, self.seen = files, []
+
+    def get(self, url, **kw):
+        self.seen.append(url)
+        return type("R", (), {"content": self.files.get(url, b"")})()
+
+    def get_text(self, url, **kw):
+        self.seen.append(url)
+        return index_html
+
+
+nov, octo = workbook("2026年11月30日"), workbook("2026年10月31日")
+check("HTML 錯誤頁不當成試算表", raises(lambda: F.check_file(b"<html>Error</html>", "2026-11", SCHEMES)))
+check("檔案月份與連結不符 -> 失敗", raises(lambda: F.check_file(octo, "2026-11", SCHEMES)))
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    (d / "funds_latest.json").write_text(json.dumps(FUNDS), encoding="utf-8")
+    (d / "metadata.json").write_text("{}", encoding="utf-8")
+    out = d / "unit_price_history.csv"
+
+    def fetch(session, *a):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return F.main([*a, "--data-dir", str(d)], session=session)
+
+    bad = FakeSession({links["2026-10"]: octo, links["2026-11"]: octo})
+    check("任何一個檔案有錯就全部不寫入", fetch(bad) == 1 and not out.exists())
+    P.save_history({A: {"2026-10": "10"}}, out)
+    good = FakeSession({links["2026-11"]: nov})
+    check("只下載缺少的月份", fetch(good) == 0 and links["2026-10"] not in good.seen
+          and P.load_history(out)[A] == {"2026-10": "10", "2026-11": "11"})
+    check("沒有新月份 -> 結束碼 2", fetch(FakeSession({})) == 2)
+
+print("== 5. 走勢圖 ==")
 check("補齊被 Excel 去掉的尾零", "10.5000 港元" in B.price_section([("2026-10", "10.1234"), ("2026-11", "10.5")]))
 check("沒有價格不出圖", B.price_section([]) == "" and B.price_section([("2026-11", "1")]) == "")
 svg = B.price_section([("2026-07", "10"), ("2026-08", "10.5"), ("2026-10", "11"), ("2026-11", "10.8")])

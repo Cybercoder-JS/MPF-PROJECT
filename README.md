@@ -309,7 +309,8 @@ mpfa/
   pipeline.py    流程編排與 CSV/JSON/metadata 輸出
 scripts/
   scrape_mpfa_funds.py   CLI 入口
-  import_unit_prices.py  匯入積金局每月基金價格
+  fetch_unit_prices.py   從積金局網站下載每月基金價格並匯入
+  import_unit_prices.py  匯入已下載的價格檔
   make_sample_raw.py     產生合成樣例基金資訊表 HTML
   gen_field_doc.py       由 fields.py 重新產生 docs/FIELDS.md
   build_pages.py         由 funds_latest.json 產生 docs/funds/ 靜態頁與 docs/sitemap.xml
@@ -352,17 +353,16 @@ python scripts/build_pages.py \
 ## 淨值走勢圖（每月更新）
 
 基金頁的走勢圖用積金局[每月基金價格](https://www.mpfa.org.hk/info-centre/fund-information/monthly-fund-price)
-的月底單位價格，每月月中更新，每次可下載過去 12 個月。價格表那一頁拒絕程式存取，
-因此下載由人手完成，本專案不嘗試繞過：
-
-1. 用瀏覽器開啟上述頁面，按「接受」，下載當月的 `.xls`（一個檔案只有一個月）
-2. 匯入並重新產生頁面（可一次匯入多個月份的檔案）：
+的月底單位價格。積金局通常在次月第一、二週上載，頁面保留過去 12 個月，一個檔案一個月。
 
 ```bash
-python scripts/import_unit_prices.py 下載的檔案 --dry-run   # 先看核對結果
-python scripts/import_unit_prices.py 下載的檔案
+python scripts/fetch_unit_prices.py        # 下載並匯入還沒有的月份；結束碼 2 = 沒有新月份
 python scripts/build_pages.py --clean
 ```
+
+下載沿用 `mpfa/fetch.py`（單執行緒、請求間延遲），連結只取日期文字那個，並核對檔案內的
+月份與連結一致。`--all` 會重新下載全部 12 個月，用來補回新加入 `funds_latest.json` 的基金。
+也可以自行下載後用 `python scripts/import_unit_prices.py 檔案 [...]` 匯入。
 
 舊月份會保留，歷史會逐月變長。基金以「計劃 + 成分基金」名稱對應，只忽略空白、標點、
 全形半形與「滙／匯」「恆／恒」差異；對不上的會列出而不會猜。匯入時另外檢查單月異常變動，並在有足夠歷史時
