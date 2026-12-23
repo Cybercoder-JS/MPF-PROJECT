@@ -44,6 +44,27 @@ th .note,td .note{display:block}
 .card .v{display:block;font-size:1.22rem;font-weight:650;font-variant-numeric:tabular-nums}
 .card .v small{font-size:.72rem;font-weight:400;color:var(--muted)}
 
+/* 净值走势图：坐标用百分比，文字是 HTML，不随图缩放 */
+.nav-chart{margin:16px 0 8px;padding:14px 14px 34px 58px;border:1px solid var(--line);border-radius:var(--radius);touch-action:pan-y}
+.nav-chart:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nc-plot{position:relative;height:clamp(200px,34vw,300px);cursor:crosshair}
+.nc-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.nc-grid line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.nc-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.nc-y,.nc-x{position:absolute;font-size:.75rem;line-height:1;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.nc-y{right:100%;margin-right:8px;transform:translateY(-50%)}
+.nc-x{top:100%;margin-top:12px;transform:translateX(-50%)}
+.nc-x.nc-first{transform:none}
+.nc-x.nc-last{transform:translateX(-100%)}
+.nc-dot{position:absolute;z-index:1;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bg);pointer-events:none}
+.nc-cross{position:absolute;top:0;bottom:0;width:1px;background:var(--line-strong);pointer-events:none}
+.nc-tip{position:absolute;z-index:2;top:0;padding:6px 10px;background:var(--bg);border:1px solid var(--line-strong);border-radius:8px;
+  font-size:.82rem;line-height:1.45;white-space:pre;font-variant-numeric:tabular-nums;pointer-events:none}
+.nc-data{margin:.6em 0}
+.nc-data summary{cursor:pointer;color:var(--accent);font-size:.9rem;padding:4px 0}
+.nc-data table{margin-top:8px;max-width:520px}
+.nav-chart [hidden]{display:none}
+
 /* 表格 */
 .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius)}
 table{border-collapse:collapse;width:100%;font-size:.9rem}

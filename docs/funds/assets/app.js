@@ -104,7 +104,65 @@
     apply();
   }
 
+  function initNavChart(chart) {
+    var plot = chart.querySelector('.nc-plot');
+    var dot = chart.querySelector('.nc-dot');
+    var cross = chart.querySelector('.nc-cross');
+    var tip = chart.querySelector('.nc-tip');
+    var pts = chart.getAttribute('data-points').split(';').map(function (s) {
+      var p = s.split(',');
+      return { month: p[0], price: p[1], x: parseFloat(p[2]), y: parseFloat(p[3]) };
+    });
+    var last = pts.length - 1;
+    var active = last;
+
+    function place(i) {
+      active = i;
+      dot.style.left = pts[i].x + '%';
+      dot.style.top = pts[i].y + '%';
+    }
+    function show(i) {
+      place(i);
+      cross.hidden = tip.hidden = false;
+      cross.style.left = pts[i].x + '%';
+      tip.textContent = pts[i].month + ' 月底\n' + pts[i].price + ' 港元';
+      /* 提示框放在有空位的一侧，并且避开线上的点 */
+      var left = pts[i].x / 100 * plot.clientWidth;
+      var room = left + 12 + tip.offsetWidth <= plot.clientWidth;
+      tip.style.left = (room ? left + 12 : left - 12 - tip.offsetWidth) + 'px';
+      tip.style.top = pts[i].y < 45 ? 'auto' : '0';
+      tip.style.bottom = pts[i].y < 45 ? '8px' : 'auto';
+    }
+    function hide() {
+      cross.hidden = tip.hidden = true;
+      place(last);
+    }
+    function onPointer(ev) {
+      var box = plot.getBoundingClientRect();
+      var x = (ev.clientX - box.left) / box.width * 100;
+      var best = 0;
+      pts.forEach(function (p, i) {
+        if (Math.abs(p.x - x) < Math.abs(pts[best].x - x)) best = i;
+      });
+      show(best);
+    }
+    chart.addEventListener('pointermove', onPointer);
+    chart.addEventListener('pointerdown', onPointer);
+    chart.addEventListener('pointerleave', function (ev) {
+      if (ev.pointerType === 'mouse') hide();   /* 触屏松手后保留读数 */
+    });
+    chart.addEventListener('blur', hide);
+    chart.addEventListener('keydown', function (ev) {
+      var next = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: last }[ev.key];
+      if (ev.key === 'Escape') { hide(); return; }
+      if (next === undefined) return;
+      ev.preventDefault();
+      show(Math.max(0, Math.min(last, next)));
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-chart'), initNavChart);
     var tables = document.querySelectorAll('table[data-sortable]');
     Array.prototype.forEach.call(tables, initSortable);
     var form = document.getElementById('filters');

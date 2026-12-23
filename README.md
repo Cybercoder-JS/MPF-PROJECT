@@ -70,9 +70,10 @@ python scripts/scrape_mpfa_funds.py --mode network
 python tests/test_offline.py        # 單元：欄位比對、正規化、費用解析、輸出、驗證
 python tests/test_mpp_html.py       # mpp_list.jsp HTML 解析器（含真實頁面）
 python tests/test_local_pipeline.py # 模式 B 端到端（含失敗路徑）
+python tests/test_prices.py         # 月底價格匯入與走勢圖
 ```
 
-三套都不連網。
+四套都不連網。
 
 ---
 
@@ -84,6 +85,7 @@ python tests/test_local_pipeline.py # 模式 B 端到端（含失敗路徑）
 | `data/funds_latest.json` | 同上，JSON 陣列；空值為 `null` |
 | `data/metadata.json` | 截止日期、抓取時間、來源、總行數、曆年年份、頁面自報總數、欄位說明、解析診斷、驗證結果 |
 | `data/validation_report.txt` | 驗證報告（行數、空值率、風險級別、抽樣核對） |
+| `data/unit_price_history.csv` | 月底單位價格歷史（見[淨值走勢圖](#淨值走勢圖每月更新)） |
 | `data/unit_prices_latest.csv` / `.json` | 月末單位價格（平台若另行提供） |
 | `data/probe/probe_report.json` | 模式 A 的端點探查結果 |
 
@@ -302,10 +304,13 @@ mpfa/
   sources.py     可插拔來源：NetworkSource（模式 A）、LocalSource（模式 B）
   fetch.py       有禮貌的 HTTP 層（UA、延遲、退避重試、阻擋偵測）
   probe.py       模式 A 的端點探查
+  prices.py      月底單位價格：解析、名稱比對、併入歷史
   validate.py    驗證與報告格式化（PASS/WARN/FAIL/INFO）
   pipeline.py    流程編排與 CSV/JSON/metadata 輸出
 scripts/
   scrape_mpfa_funds.py   CLI 入口
+  fetch_unit_prices.py   從積金局網站下載每月基金價格並匯入
+  import_unit_prices.py  匯入已下載的價格檔
   make_sample_raw.py     產生合成樣例基金資訊表 HTML
   gen_field_doc.py       由 fields.py 重新產生 docs/FIELDS.md
   build_pages.py         由 funds_latest.json 產生 docs/funds/ 靜態頁與 docs/sitemap.xml
@@ -320,6 +325,7 @@ tests/
   test_offline.py        單元測試
   test_mpp_html.py       HTML 解析器測試（含真實頁面）
   test_local_pipeline.py 模式 B 端到端測試
+  test_prices.py         月底價格匯入與走勢圖測試
 data/raw/README.md       原始檔投放目錄說明
 docs/FIELDS.md           欄位映射表（產生檔）
 ```
@@ -343,6 +349,25 @@ python scripts/build_pages.py \
 
 `--clean` 會先清空 `docs/funds/`。`docs/.nojekyll` 用於停用 Jekyll 處理，
 確保以底線開頭的檔名與目錄照樣發佈。
+
+## 淨值走勢圖（每月更新）
+
+基金頁的走勢圖用積金局[每月基金價格](https://www.mpfa.org.hk/info-centre/fund-information/monthly-fund-price)
+的月底單位價格。積金局通常在次月第一、二週上載，頁面保留過去 12 個月，一個檔案一個月。
+
+```bash
+python scripts/fetch_unit_prices.py        # 下載並匯入還沒有的月份；結束碼 2 = 沒有新月份
+python scripts/build_pages.py --clean
+```
+
+下載沿用 `mpfa/fetch.py`（單執行緒、請求間延遲），連結只取日期文字那個，並核對檔案內的
+月份與連結一致。`--all` 會重新下載全部 12 個月，用來補回新加入 `funds_latest.json` 的基金。
+也可以自行下載後用 `python scripts/import_unit_prices.py 檔案 [...]` 匯入。
+
+舊月份會保留，歷史會逐月變長。基金以「計劃 + 成分基金」名稱對應，只忽略空白、標點、
+全形半形與「滙／匯」「恆／恒」差異；對不上的會列出而不會猜。匯入時另外檢查單月異常變動，並在有足夠歷史時
+用平台公佈的一年期回報反向核對。少於兩個月價格的基金不顯示走勢圖；
+非單位化的保證基金沒有單位價格，同樣不顯示。
 
 ## 資料使用聲明
 
